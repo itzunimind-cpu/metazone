@@ -372,6 +372,12 @@ canvas{ display:block;touch-action:none;position:absolute;top:0;left:0;cursor:cr
 canvas.map-ready{ opacity:1; }
 canvas.panning-active{ cursor:grabbing; }
 canvas.path-mode{ cursor:cell; }
+/* Erase mode: eraser glyph over empty space; JS swaps to 'not-allowed' only when
+   the pointer is actually over an erasable shape (see _erasableAt / onPointerMove). */
+canvas.erase-mode{ cursor:url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='30'%20height='30'%20viewBox='0%200%2024%2024'%20fill='none'%20stroke-linecap='round'%20stroke-linejoin='round'%3E%3Cg%20stroke='%23000'%20stroke-width='3.4'%3E%3Cpath%20d='m7%2021-4.3-4.3c-1-1-1-2.5%200-3.4l9.6-9.6c1-1%202.5-1%203.4%200l5.6%205.6c1%201%201%202.5%200%203.4L13%2021'/%3E%3Cpath%20d='M22%2021H7'/%3E%3Cpath%20d='m5%2011%209%209'/%3E%3C/g%3E%3Cg%20stroke='%23fff'%20stroke-width='1.6'%3E%3Cpath%20d='m7%2021-4.3-4.3c-1-1-1-2.5%200-3.4l9.6-9.6c1-1%202.5-1%203.4%200l5.6%205.6c1%201%201%202.5%200%203.4L13%2021'/%3E%3Cpath%20d='M22%2021H7'/%3E%3Cpath%20d='m5%2011%209%209'/%3E%3C/g%3E%3C/svg%3E") 8 26, crosshair; }
+/* Space-held hand tool: grab when idle, grabbing while dragging (overrides .panning-active's own rule) */
+canvas.space-pan{ cursor:grab; }
+canvas.space-pan.panning-active{ cursor:grabbing; }
 
 #zoom-hud{
   position:absolute;top:10px;right:10px;font-family:var(--font-mono);font-size:10px;
@@ -1431,7 +1437,7 @@ canvas.path-mode{ cursor:cell; }
     <div id="canvas-wrap">
       <canvas id="canvas"></canvas>
       <div id="zoom-hud">1.00×</div>
-      <div id="path-indicator">PATH — CLICK POINTS · DBL-CLICK TO FINISH · ESC CANCEL</div>
+      <div id="path-indicator">PATH — CLICK POINTS · DBL-CLICK TO FINISH · ESC CANCEL · SPACE+DRAG TO PAN</div>
       <div id="hover-tip"></div>
       <div id="toast-container"></div>
 
@@ -1896,6 +1902,7 @@ let pathPoints=[], pathDrawing=false;
 let pendingPin=null, cpTeamId=null;
 let _moveDrag=null; // {shape, kind, startWX, startWY, orig, moved}
 let _altMoveKeyDown=false; // Alt held → quick-move a shape from within any draw mode, no need to switch to MOVE mode first
+let _spacePanKeyDown=false; // Space held → temporary hand tool: pan in any mode (incl. mid-path) without cancelling the drawing
 
 // ── PIN PROMPT STATE (death/wipe position capture) ──
 let _pinPromptActive = false;
@@ -2973,10 +2980,20 @@ function onKeyDown(e) {
   if((e.ctrlKey||e.metaKey)&&e.key==='z'){ e.preventDefault(); undo(); }
   if((e.ctrlKey||e.metaKey)&&e.key==='s'){ e.preventDefault(); manualSave(); }
   if(e.key==='Alt') _altMoveKeyDown=true;
+  // Space = temporary hand tool. Only toggles the cursor; the actual pan is
+  // initiated in onPointerDown so it works in every mode, including mid-path.
+  if(e.key===' '||e.code==='Space'){
+    e.preventDefault();
+    if(!_spacePanKeyDown){ _spacePanKeyDown=true; if(canvas){ canvas.classList.add('space-pan'); canvas.style.cursor=''; } }
+  }
 }
 
 function onKeyUp(e) {
   if(e.key==='Alt') _altMoveKeyDown=false;
+  if(e.key===' '||e.code==='Space'){
+    _spacePanKeyDown=false;
+    if(canvas){ canvas.classList.remove('space-pan'); canvas.style.cursor=_defaultCursor(state.mode); }
+  }
 }
 
 // ── Touch pinch state (E2) ──────────────────────────────
@@ -3014,7 +3031,7 @@ function initCanvas() {
   canvas.addEventListener('touchend',   onPointerUp,   {passive:false});
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
-  window.addEventListener('blur', ()=>{ _altMoveKeyDown=false; }); // Alt-tabbing away shouldn't leave the modifier stuck "on"
+  window.addEventListener('blur', ()=>{ _altMoveKeyDown=false; _spacePanKeyDown=false; canvas.classList.remove('space-pan'); }); // Alt-tabbing away shouldn't leave the modifier stuck "on"
   updateSliders(); setMode('zone');
 }
 
@@ -3058,6 +3075,14 @@ function onPointerDown(e) {
   const {wx,wy,screenX,screenY}=evCoords(e);
   // Right-click is reserved for onRightClick (path finish/cancel) — never draws or pans
   if(e.button===2) return;
+  // Space-held = temporary hand tool: pan in EVERY mode (including mid-path and
+  // mid-draw) without cancelling any in-progress drawing. Checked before the
+  // drawing branches so it takes precedence over the active tool.
+  if(_spacePanKeyDown){
+    canvas.style.cursor='';
+    isPanning=true; panSX=screenX; panSY=screenY; panPX=panX; panPY=panY;
+    canvas.classList.add('panning-active'); return;
+  }
   // Middle-mouse-button drag pans in either mode
   if(e.button===1){
     isPanning=true; panSX=screenX; panSY=screenY; panPX=panX; panPY=panY;
@@ -3148,8 +3173,14 @@ function onPointerMove(e) {
     canvas.style.cursor = hitTestMovable(wx,wy) ? 'grab' : 'default';
     return;
   }
-  if(_altMoveKeyDown && isAnnotationMode){
-    canvas.style.cursor = hitTestMovable(wx,wy) ? 'grab' : (state.mode==='erase' ? 'not-allowed' : 'crosshair');
+  if(_altMoveKeyDown && isAnnotationMode && hitTestMovable(wx,wy)){
+    canvas.style.cursor='grab';
+  } else if(state.mode==='erase'){
+    // Eraser glyph over empty space; red 'not-allowed' only when a shape is
+    // actually erasable under the pointer (same hit-test the Erase action uses).
+    canvas.style.cursor = _erasableAt(wx,wy) ? 'not-allowed' : '';
+  } else if(_altMoveKeyDown && isAnnotationMode){
+    canvas.style.cursor='crosshair';
   }
   if(!drawing&&!pathDrawing&&!circleP1){
     const hit=hitTestPins(wx,wy);
@@ -3180,10 +3211,10 @@ function onPointerUp(e) {
     return;
   }
 
-  if(isPanning){ isPanning=false; canvas.classList.remove('panning-active'); _saveViewNow(); return; }
+  if(isPanning){ isPanning=false; canvas.classList.remove('panning-active'); if(_spacePanKeyDown) canvas.style.cursor=''; else canvas.style.cursor=_defaultCursor(state.mode); _saveViewNow(); return; }
   if(_moveDrag){
     const drag=_moveDrag; _moveDrag=null;
-    canvas.style.cursor = state.mode==='move' ? 'grab' : 'crosshair';
+    canvas.style.cursor = state.mode==='move' ? 'grab' : _defaultCursor(state.mode);
     if(drag.moved){
       persistShapeMove(drag.shape);
       draw();
@@ -3251,6 +3282,9 @@ function onPointerLeave() {
   if(drawing&&state.mode!=='zone'){ drawing=false; preview=null; draw(); }
   if(isPanning){ isPanning=false; canvas.classList.remove('panning-active'); _saveViewNow(); }
   hideHoverTip();
+  // Reset any mode-specific hover cursor (e.g. erase's 'not-allowed') when the
+  // pointer leaves the canvas.
+  if(canvas) canvas.style.cursor = _spacePanKeyDown ? '' : _defaultCursor(state.mode);
 }
 
 function onDblClick(e) {
@@ -4107,11 +4141,17 @@ async function _activateMatch(match, statusMsg) {
   if (matchDur) {
     const slider = document.getElementById('temporal-slider');
     if (slider) {
-      slider.max = Math.max(matchDur + 60, 2100);
+      slider.max = _baseTimelineMax(matchDur);
       slider.value = matchDur;
       state.time = matchDur;
       document.getElementById('time-display').textContent = fmtTime(matchDur);
     }
+  } else {
+    // No duration set — reset the max to the base so a previous match's longer
+    // timeline doesn't linger (the max is otherwise only assigned when a
+    // duration exists).
+    const slider = document.getElementById('temporal-slider');
+    if (slider) slider.max = _baseTimelineMax(0);
   }
   // A saved scrub position takes priority over the "jump to match end" default.
   {
@@ -4222,7 +4262,7 @@ document.getElementById('sel-match').onchange=async function(){
     // Update timeline max and jump to match end if duration is set
     if(m?.duration_seconds){
       const slider=document.getElementById('temporal-slider');
-      slider.max=Math.max(m.duration_seconds+60, 2100);
+      slider.max=_baseTimelineMax(m.duration_seconds);
       slider.value=m.duration_seconds; state.time=m.duration_seconds;
       document.getElementById('time-display').textContent=fmtTime(m.duration_seconds);
       let restoredTime=m.duration_seconds;
@@ -4242,6 +4282,11 @@ document.getElementById('sel-match').onchange=async function(){
         fill.style.width=pct+'%'; thumb.style.left=pct+'%';
         setTimeout(()=>{ fill.style.transition=''; thumb.style.transition=''; },1050);
       }));
+    } else {
+      // No duration set — reset the max so a previous match's longer timeline
+      // doesn't linger into this one.
+      const slider=document.getElementById('temporal-slider');
+      if(slider) slider.max=_baseTimelineMax(0);
     }
   } else {
     setMapDisplayMode(false);
@@ -4408,17 +4453,24 @@ function hexRgb(hex){ return [parseInt(hex.slice(1,3),16),parseInt(hex.slice(3,5
 function fmtTime(s){ s=Math.max(0,Math.round(s||0)); return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0'); }
 function setStatus(msg,ok=true){ const el=document.getElementById('status-text'); if(el){ el.textContent=msg; el.className=ok?'ok':'err'; } }
 
+// Default canvas cursor for a mode. Erase returns '' so the CSS `.erase-mode`
+// rule supplies the eraser glyph; onPointerMove swaps in 'not-allowed' only when
+// the pointer is over an actually-erasable shape.
+function _defaultCursor(m){
+  if(m==='erase') return '';
+  if(m==='pin'||m==='fight'||m==='path') return 'cell';
+  if(m==='move') return 'default';
+  return 'crosshair';
+}
+
 function setMode(m){
   state.mode=m;
   _moveDrag=null;
   document.querySelectorAll('.btn-mode').forEach(b=>b.classList.toggle('active',b.dataset.mode===m));
   if(m!=='path'&&pathDrawing) cancelPath();
   if(m!=='zone'){ circleP1=null; drawing=false; preview=null; draw(); }
-  let cursor='crosshair';
-  if(m==='erase') cursor='not-allowed';
-  else if(m==='pin'||m==='fight'||m==='path') cursor='cell';
-  else if(m==='move') cursor='default';
-  canvas.style.cursor=cursor;
+  canvas.style.cursor=_defaultCursor(m);
+  canvas.classList.toggle('erase-mode', m==='erase');
   if(m==='path') canvas.classList.add('path-mode');
   else canvas.classList.remove('path-mode');
 }
@@ -4450,6 +4502,27 @@ function onTimeSlider() {
   _applyTimeUpdate();
 }
 
+// Base timeline length for a match: duration + a little margin, floored so short
+// matches still get a sensible scrub range. Derived once per match load (never
+// accumulated), so the max can't drift upward on repeated end-drags.
+function _baseTimelineMax(dur){ return Math.max((+dur||0) + 60, 2100); }
+
+// Single choke-point for the slider's max. Growing max used to silently desync the
+// timeline: #timeline-ticks/#timeline-labels are rebuilt only inside
+// renderTimelineTicks(), which never ran when max changed — so ticks kept their
+// old-max positions and the label row kept its old set until the next shape change
+// (e.g. erasing a route), at which point both jumped and a bunch of new time labels
+// appeared at once. Any max change now re-renders the timeline. The value is also
+// idempotent for a given time, so the old `ceil(time/300+1)*300` no longer compounds
+// +300 on every tick/end-drag.
+function _setTimelineMax(m){
+  const slider=document.getElementById('temporal-slider'); if(!slider) return;
+  const v=Math.max(0,Math.ceil(m));
+  if(+slider.max===v) return;
+  slider.max=v;
+  renderTimelineTicks();
+}
+
 // Shared by manual slider drags, jumpToTime(), and the running match clock tick
 // below — consolidates what used to be two near-duplicate input handlers doing
 // overlapping work (one did a full annotation-log rebuild, the other only a
@@ -4458,7 +4531,7 @@ function onTimeSlider() {
 // rebuild, since this also runs on every ~200ms clock tick while running.
 function _applyTimeUpdate() {
   const slider=document.getElementById('temporal-slider');
-  if (state.time > +slider.max - 30) slider.max = Math.ceil(state.time / 300 + 1) * 300;
+  if (state.time > +slider.max - 30) _setTimelineMax(Math.ceil((state.time + 60) / 300) * 300);
   slider.value = state.time;
   document.getElementById('time-display').textContent = fmtTime(state.time);
   const pct = (state.time / +slider.max) * 100;
@@ -4590,7 +4663,11 @@ function renderTimelineLabels(maxTime) {
   const container = document.getElementById('timeline-labels');
   if (!container) return;
   container.innerHTML = '';
-  const interval = 300; // every 5 min
+  // Adaptive interval so an extended/long timeline still shows ~6–10 labels
+  // instead of a dense row of numbers. A fixed 300s (5 min) step was the
+  // "bunch of numbers" symptom once max grew past the match length; for a
+  // normal-length timeline this still resolves to the original 300s.
+  const interval = Math.max(300, Math.ceil(maxTime / 8 / 300) * 300);
   for (let t = 0; t <= maxTime; t += interval) {
     const pct = (t / maxTime) * 100;
     const span = document.createElement('span');
@@ -4719,19 +4796,20 @@ function updateRedoBtn() {
   btn.style.cursor=has?'pointer':'not-allowed';
 }
 
-function eraseAtPosition(wx, wy) {
+// Shared erase hit-test — single source of truth for both the Erase action
+// (eraseAtPosition) and the erase-mode cursor (onPointerMove), so the cursor can
+// never claim something the action wouldn't erase (or vice-versa). Returns
+// {shape, zone, index} for the topmost erasable shape under the point, or null.
+// Priority order mirrors eraseAtPosition's original behavior: pins/fights first,
+// then paths/lines, then zone circumferences.
+function _erasableAt(wx, wy) {
   const shapes=getActiveShapes();
   if(shapes) {
     // pins and fight markers
     for(let i=shapes.length-1;i>=0;i--){
       const s=shapes[i]; if(s.time>state.time) continue;
-      if(s.type==='pin'||s.type==='fight'){
-        if(Math.sqrt((s.x-wx)**2+(s.y-wy)**2)<12/zoom){
-          const [rm]=shapes.splice(i,1);
-          _recordShapeAction(state.activeTeamId,{op:'erase',shape:rm,index:i});
-          if(sb&&rm.id&&!String(rm.id).startsWith('local_')) sb.from('shapes').delete().eq('id',rm.id);
-          draw(); renderTimelineTicks(); return;
-        }
+      if((s.type==='pin'||s.type==='fight') && Math.hypot(s.x-wx,s.y-wy)<12/zoom){
+        return {shape:s, zone:false, index:i};
       }
     }
     // paths and lines
@@ -4739,39 +4817,46 @@ function eraseAtPosition(wx, wy) {
       const s=shapes[i]; if(s.time>state.time) continue;
       if(s.type==='path'&&s.points){
         for(const pt of s.points){
-          if(Math.sqrt((pt.x-wx)**2+(pt.y-wy)**2)<10/zoom){
-            const [rm]=shapes.splice(i,1);
-            _recordShapeAction(state.activeTeamId,{op:'erase',shape:rm,index:i});
-            if(sb&&rm.id&&!String(rm.id).startsWith('local_')) sb.from('shapes').delete().eq('id',rm.id);
-            draw(); renderTimelineTicks(); return;
-          }
+          if(Math.hypot(pt.x-wx,pt.y-wy)<10/zoom) return {shape:s, zone:false, index:i};
         }
       }
       if(s.type==='line'){
         const mx=(s.x1+s.x2)/2, my=(s.y1+s.y2)/2;
-        if(Math.sqrt((s.x1-wx)**2+(s.y1-wy)**2)<10/zoom||
-           Math.sqrt((s.x2-wx)**2+(s.y2-wy)**2)<10/zoom||
-           Math.sqrt((mx-wx)**2+(my-wy)**2)<10/zoom){
-          const [rm]=shapes.splice(i,1);
-          _recordShapeAction(state.activeTeamId,{op:'erase',shape:rm,index:i});
-          if(sb&&rm.id&&!String(rm.id).startsWith('local_')) sb.from('shapes').delete().eq('id',rm.id);
-          draw(); renderTimelineTicks(); return;
+        if(Math.hypot(s.x1-wx,s.y1-wy)<10/zoom ||
+           Math.hypot(s.x2-wx,s.y2-wy)<10/zoom ||
+           Math.hypot(mx-wx,my-wy)<10/zoom){
+          return {shape:s, zone:false, index:i};
         }
       }
     }
   }
-  // zones (match-level) — only erase when clicking near the circumference
+  // zones (match-level) — only erasable when clicking near the circumference
   const zones=zonesCache[state.matchId]||[];
   for(let i=zones.length-1;i>=0;i--){
     const s=zones[i]; if(s.time>state.time) continue;
-    const dist=Math.sqrt((s.cx-wx)**2+(s.cy-wy)**2);
-    if(Math.abs(dist-s.r)<10/zoom){
-      const [rm]=zones.splice(i,1);
-      _recordZoneAction(state.matchId,{op:'erase',shape:rm,index:i});
-      if(sb&&rm.id&&!String(rm.id).startsWith('local_')) sb.from('shapes').delete().eq('id',rm.id);
-      draw(); renderAnnotationLog(); return;
-    }
+    if(Math.abs(Math.hypot(s.cx-wx,s.cy-wy)-s.r)<10/zoom) return {shape:s, zone:true, index:i};
   }
+  return null;
+}
+
+function eraseAtPosition(wx, wy) {
+  const hit=_erasableAt(wx, wy);
+  if(!hit) return;
+  const rm=hit.shape;
+  if(hit.zone){
+    const zones=zonesCache[state.matchId]||[];
+    const idx=zones.indexOf(rm); if(idx<0) return;
+    zones.splice(idx,1);
+    _recordZoneAction(state.matchId,{op:'erase',shape:rm,index:idx});
+    if(sb&&rm.id&&!String(rm.id).startsWith('local_')) sb.from('shapes').delete().eq('id',rm.id);
+    draw(); renderAnnotationLog(); return;
+  }
+  const shapes=getActiveShapes(); if(!shapes) return;
+  const idx=shapes.indexOf(rm); if(idx<0) return;
+  shapes.splice(idx,1);
+  _recordShapeAction(state.activeTeamId,{op:'erase',shape:rm,index:idx});
+  if(sb&&rm.id&&!String(rm.id).startsWith('local_')) sb.from('shapes').delete().eq('id',rm.id);
+  draw(); renderTimelineTicks();
 }
 
 // ══ MOVE TOOL — whole-shape drag-to-reposition ══
