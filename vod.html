@@ -1931,8 +1931,26 @@ function closeSpeedPopover() {
 }
 
 // ── Skip back/forward (bottom bar transport) ──
-function skipBack()    { seekToMatchTime(Math.max(0, state.time - 10)); }
-function skipForward() { seekToMatchTime(state.time + 10); }
+// These must move the *underlying YouTube video* by 10s from wherever it really
+// is — not from the match-time readout. Previously they routed through
+// seekToMatchTime(), which only ever issued a ytPlayer.seekTo() while a match was
+// active; with no active match the video never moved and only the readout changed.
+function skipBack()    { _skipVideoBy(-10); }
+function skipForward() { _skipVideoBy(10); }
+
+function _skipVideoBy(delta) {
+  // No video loaded/ready — fall back to nudging the displayed match time only.
+  if (!ytPlayer || !_ytPlayerReady) {
+    seekToMatchTime(Math.max(0, state.time + delta));
+    return;
+  }
+  const target = Math.max(0, _ytCurrentTime + delta);
+  ytPlayer.seekTo(target, true);
+  state.time = matchActive
+    ? Math.round(Math.max(0, target - vodStartOffset))
+    : Math.round(target);
+  updateMatchTimeDisplay(); updateTimelineScrubber(); draw();
+}
 
 // ── Fullscreen toggle on the video/canvas stage ──
 function toggleStageFullscreen() {
@@ -3101,10 +3119,8 @@ function renderEventLog() {
   });
 
   // Wipes — ALL match teams (self + enemy), from `teams` (already loaded + live-mutated)
-  // Session 64 (re-scan fix) — only SELF wipes get the new per-entry undo; enemy
-  // wipes already have a working undo path (re-select the team in the Enemy
-  // Wipe dropdown), so they deliberately stay non-undoable here to avoid two
-  // competing undo mechanisms for the same event.
+  // Both self and enemy wipes now carry a per-entry undo button (parity with
+  // editor.html), backed by the same `_team` reference undoLogEvent mutates.
   teams.filter(t=>t.match_id===state.matchId && t.time_of_wipe!=null).forEach(team=>{
     events.push({
       time:team.time_of_wipe,
@@ -3113,7 +3129,7 @@ function renderEventLog() {
       icon: team.is_self ? '<iconify-icon icon="lucide:shield-x"></iconify-icon>' : '<iconify-icon icon="lucide:flag"></iconify-icon>',
       color: team.is_self ? 'var(--red)' : 'var(--orange)',
       wx:team.wipe_x, wy:team.wipe_y,
-      undoable: team.is_self, _team: team.is_self ? team : undefined
+      undoable: true, _team: team
     });
   });
 
@@ -3122,22 +3138,22 @@ function renderEventLog() {
   // entirely), each carrying type + a direct object ref (_shape/_zone) so the
   // new note/eye buttons and zoom-to-fit below have something to act on.
   (zonesCache[state.matchId]||[]).forEach(s=>{
-    events.push({ time:s.time||0, type:'circle', title:`Zone ${s.zone_phase||''}`, icon:'<iconify-icon icon="lucide:circle"></iconify-icon>', color:'#22d3ee', wx:s.cx, wy:s.cy, _zone:s });
+    events.push({ time:s.time||0, type:'circle', title:`Zone ${s.zone_phase||''}`, icon:'<iconify-icon icon="lucide:circle"></iconify-icon>', color:'#22d3ee', wx:s.cx, wy:s.cy, undoable:true, _zone:s });
   });
   teams.filter(t=>t.match_id===state.matchId).forEach(team=>{
     (shapesCache[team.id]||[]).forEach(s=>{
-      if (s.type==='fight' && s.tag==='thirdparty') events.push({ time:s.time||0, type:'fight', title:`3rd Party: ${s.teamA||'?'}`, icon:'<iconify-icon icon="lucide:users"></iconify-icon>', color:'var(--accent)', wx:s.x, wy:s.y, _shape:s });
-      else if (s.type==='fight') events.push({ time:s.time||0, type:'fight', title:`Fight: ${s.teamA||'?'} vs ${s.teamB||'?'}`, icon:'<iconify-icon icon="lucide:crosshair"></iconify-icon>', color:'var(--accent)', wx:s.x, wy:s.y, _shape:s });
-      else if (s.type==='pin') events.push({ time:s.time||0, type:'pin', title:`Pin: ${s.label||'—'}`, icon:'<iconify-icon icon="lucide:map-pin"></iconify-icon>', color:'var(--accent)', wx:s.x, wy:s.y, _shape:s });
-      else if (s.type==='line' && s.tag==='rotation') events.push({ time:s.time||0, type:'line', title:`${team.name} — Rotation ${s.rotation_index||''}`, icon:'<iconify-icon icon="lucide:arrow-right"></iconify-icon>', color:'#4ade80', _shape:s });
-      else if (s.type==='path' && s.tag==='rotation') events.push({ time:s.time||0, type:'path', title:`${team.name} — Rotation ${s.rotation_index||''}`, icon:'<iconify-icon icon="lucide:spline"></iconify-icon>', color:'#4ade80', _shape:s });
+      if (s.type==='fight' && s.tag==='thirdparty') events.push({ time:s.time||0, type:'fight', title:`3rd Party: ${s.teamA||'?'}`, icon:'<iconify-icon icon="lucide:users"></iconify-icon>', color:'var(--accent)', wx:s.x, wy:s.y, teamId:team.id, undoable:true, _shape:s });
+      else if (s.type==='fight') events.push({ time:s.time||0, type:'fight', title:`Fight: ${s.teamA||'?'} vs ${s.teamB||'?'}`, icon:'<iconify-icon icon="lucide:crosshair"></iconify-icon>', color:'var(--accent)', wx:s.x, wy:s.y, teamId:team.id, undoable:true, _shape:s });
+      else if (s.type==='pin') events.push({ time:s.time||0, type:'pin', title:`Pin: ${s.label||'—'}`, icon:'<iconify-icon icon="lucide:map-pin"></iconify-icon>', color:'var(--accent)', wx:s.x, wy:s.y, teamId:team.id, undoable:true, _shape:s });
+      else if (s.type==='line' && s.tag==='rotation') events.push({ time:s.time||0, type:'line', title:`${team.name} — Rotation ${s.rotation_index||''}`, icon:'<iconify-icon icon="lucide:arrow-right"></iconify-icon>', color:'#4ade80', teamId:team.id, undoable:true, _shape:s });
+      else if (s.type==='path' && s.tag==='rotation') events.push({ time:s.time||0, type:'path', title:`${team.name} — Rotation ${s.rotation_index||''}`, icon:'<iconify-icon icon="lucide:spline"></iconify-icon>', color:'#4ade80', teamId:team.id, undoable:true, _shape:s });
     });
   });
 
   // Match end
   const curMatch = matches.find(m=>m.id===state.matchId);
   if (curMatch?.duration_seconds!=null) {
-    events.push({ time:curMatch.duration_seconds, title:`Match ended @ ${fmtTime(curMatch.duration_seconds)}`, icon:'<iconify-icon icon="lucide:square"></iconify-icon>', color:'var(--muted)' });
+    events.push({ time:curMatch.duration_seconds, type:'matchend', title:`Match ended @ ${fmtTime(curMatch.duration_seconds)}`, icon:'<iconify-icon icon="lucide:square"></iconify-icon>', color:'var(--muted)', undoable:true });
   }
 
   events.sort((a,b)=>a.time-b.time);
@@ -3212,8 +3228,9 @@ function renderEventLog() {
       entry.appendChild(eyeBtn);
     }
 
-    // Session 64 (re-scan fix) — Self Elim/Loss/Wipe now get a persistent undo
-    // button, matching editor.html's annotation-undo-btn for the same 3 types.
+    // Persistent per-entry undo button on every undoable log row — Self
+    // Elim/Loss/Wipe, Enemy Wipe, Zones, shape markers (Fight/Pin/Rotation) and
+    // Match End — matching editor.html's annotation-undo-btn.
     if (ev.undoable) {
       const undoBtn = document.createElement('button');
       undoBtn.className = 'vel-undo-btn';
@@ -3227,10 +3244,9 @@ function renderEventLog() {
   });
 }
 
-// Session 64 (re-scan fix) — ported from editor.html's undoLogEvent(), scoped
-// to the 3 event types vod.html had no undo path for at all (Enemy Wipe/Match
-// End already have working undo via existing UI — re-select the team /
-// re-click End Match — so they're deliberately not routed through here).
+// Ported from editor.html's undoLogEvent(). Covers every undoable log entry:
+// Self Elim/Loss/Wipe, Enemy Wipe, Zones, shape markers (Fight/Pin/Rotation)
+// and Match End.
 async function undoLogEvent(ev) {
   if (ev.type === 'loss' && ev._player) {
     const mp = ev._player;
@@ -3270,6 +3286,42 @@ async function undoLogEvent(ev) {
     draw(); renderTimelineMarkers(); renderSquadPanel(); updateEventButtons();
     renderEventLog();
     toast('Wipe undone','ok');
+
+  } else if (ev.type === 'circle' && ev._zone) {
+    const zones = zonesCache[state.matchId] || [];
+    const idx = zones.indexOf(ev._zone);
+    if (idx > -1) zones.splice(idx, 1);
+    ev._zone._removed = true; // stop a still-pending autosave re-inserting it
+    // Drop the stale entry from the global undo/redo history so Ctrl+Z doesn't
+    // pop an action that this button already reversed.
+    const zHist = zoneHistory[state.matchId];
+    if (zHist) { const h = zHist.findIndex(e=>e.shape===ev._zone); if (h > -1) zHist.splice(h,1); }
+    if (sb && ev._zone.id && !String(ev._zone.id).startsWith('local_')) await sb.from('shapes').delete().eq('id', ev._zone.id);
+    draw(); renderTimelineMarkers(); renderEventLog();
+    toast('Zone undone','ok');
+
+  } else if (ev._shape && ev.teamId) {
+    const shapes = shapesCache[ev.teamId] || [];
+    const idx = shapes.indexOf(ev._shape);
+    if (idx > -1) shapes.splice(idx, 1);
+    ev._shape._removed = true; // stop a still-pending autosave re-inserting it
+    const sHist = shapeHistory[ev.teamId];
+    if (sHist) { const h = sHist.findIndex(e=>e.shape===ev._shape); if (h > -1) sHist.splice(h,1); }
+    const rStack = redoStack[ev.teamId];
+    if (rStack) { const h = rStack.indexOf(ev._shape); if (h > -1) rStack.splice(h,1); }
+    if (sb && ev._shape.id && !String(ev._shape.id).startsWith('local_')) await sb.from('shapes').delete().eq('id', ev._shape.id);
+    draw(); renderTimelineMarkers(); renderEventLog(); updateRedoBtn();
+    toast(`${ev.type==='fight' ? 'Fight' : ev.type==='pin' ? 'Pin' : 'Rotation'} marker undone`,'ok');
+
+  } else if (ev.type === 'matchend') {
+    const m = matches.find(x=>x.id===state.matchId);
+    if (m) {
+      m.duration_seconds = null;
+      if (sb && !String(state.matchId).startsWith('local_')) await sb.from('matches').update({duration_seconds:null}).eq('id',state.matchId);
+    }
+    hideResultsPanel();
+    renderTimelineMarkers(); renderEventLog();
+    toast('Match end undone','ok');
   }
 }
 
