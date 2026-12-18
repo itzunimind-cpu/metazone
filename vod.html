@@ -251,6 +251,26 @@ body{ font-family:var(--font-body); background:var(--bg); color:var(--text); hei
 .toast.ok  { border-left-color:var(--green); }
 .toast.ok   .toast-label{ color:var(--green); }
 .toast.out { animation:none;transform:translateX(110%);opacity:0;transition:transform .2s ease-in,opacity .2s ease-in; }
+
+/* pin label popup (plain Pins only — Fight uses #fight-modal) */
+#pin-popup{
+  position:absolute;background:var(--bg-panel);border:1px solid var(--orange);
+  border-radius:8px;padding:12px;z-index:100;flex-direction:column;gap:8px;
+  min-width:230px;display:none;box-shadow:0 8px 32px rgba(0,0,0,.4);
+}
+#pin-popup.show{ display:flex; }
+.pp-input{
+  width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);
+  padding:7px 10px;border-radius:6px;font-family:var(--font-body);font-size:13px;
+  outline:none;font-weight:500;margin-bottom:0;
+}
+.pp-input:focus{ border-color:var(--accent); }
+.pp-btn{
+  width:100%;padding:8px;border:none;border-radius:6px;font-weight:700;
+  cursor:pointer;font-family:var(--font-display);font-size:13px;transition:opacity .15s;
+}
+.pp-btn:hover{ opacity:.85; }
+.pp-btn.pin-style{ background:var(--orange);color:#fff; }
 #path-indicator{
   position:absolute;bottom:70px;left:50%;transform:translateX(-50%);z-index:10;
   background:rgba(78,124,47,.15);border:1px solid var(--green);border-radius:6px;
@@ -884,6 +904,15 @@ body.cal-phase1-active #overlay-canvas{ cursor:crosshair; }
       <div id="cal-loupe-wrap">
         <canvas id="cal-loupe-canvas" width="160" height="160"></canvas>
         <div id="cal-loupe-label">4× ZOOM</div>
+      </div>
+
+      <!-- Pin label popup (plain Pins only — Fight uses #fight-modal) -->
+      <div id="pin-popup">
+        <div id="pp-normal">
+          <input class="pp-input" id="pp-label" placeholder="Team / note…" maxlength="30">
+          <textarea class="pp-input" id="pp-note" placeholder="Note (optional)…" style="margin-top:6px;min-height:44px;resize:vertical;"></textarea>
+        </div>
+        <button class="pp-btn pin-style" id="pp-btn" onclick="confirmPin()">PLACE PIN</button>
       </div>
 
       <!-- Placement banner -->
@@ -2818,6 +2847,52 @@ function confirmFightModal() {
 }
 
 // ══════════════════════════════════════════════════════
+// PIN POPUP (plain Pins — label + optional note, placed via confirmPin())
+// ══════════════════════════════════════════════════════
+let pendingPin = null;
+
+function showPinPopup(sx, sy) {
+  const el = document.getElementById('pin-popup');
+  const stage = document.getElementById('vod-stage');
+  const wW = stage.clientWidth, wH = stage.clientHeight;
+  let l = sx + 14, t = sy - 20;
+  if (l + 250 > wW) l = sx - 250;
+  if (t + 170 > wH) t = sy - 170;
+  if (t < 4) t = 4;
+  if (l < 4) l = 4;
+  el.style.left = l + 'px'; el.style.top = t + 'px';
+  el.classList.add('show');
+  document.getElementById('pp-label').value = '';
+  document.getElementById('pp-note').value = '';
+  setTimeout(() => document.getElementById('pp-label').focus(), 50);
+}
+
+function closePinPopup() {
+  document.getElementById('pin-popup').classList.remove('show');
+  pendingPin = null;
+}
+
+function confirmPin() {
+  if(!pendingPin) return;
+  const shapes = getActiveShapes();
+  if(!shapes){ closePinPopup(); toast('Select a match first','warn'); return; }
+  const shape = {
+    type:'pin', x:pendingPin.wx, y:pendingPin.wy,
+    label: document.getElementById('pp-label').value.trim() || '',
+    note: document.getElementById('pp-note').value.trim() || undefined,
+    tag:'pin', time:state.time
+  };
+  shapes.push(shape); _recordShapeAction(state.activeTeamId,{op:'add',shape}); queueForSave(shape);
+  closePinPopup(); draw(); renderTimelineMarkers(); renderEventLog();
+  toast(shape.label ? `Pin placed — ${shape.label}` : 'Pin placed', 'ok');
+}
+
+document.getElementById('pp-label').onkeydown = e => {
+  if(e.key==='Enter') confirmPin();
+  if(e.key==='Escape') closePinPopup();
+};
+
+// ══════════════════════════════════════════════════════
 // RESULTS PANEL
 // ══════════════════════════════════════════════════════
 async function showResultsPanel() {
@@ -3144,7 +3219,7 @@ function renderEventLog() {
     (shapesCache[team.id]||[]).forEach(s=>{
       if (s.type==='fight' && s.tag==='thirdparty') events.push({ time:s.time||0, type:'fight', title:`3rd Party: ${s.teamA||'?'}`, icon:'<iconify-icon icon="lucide:users"></iconify-icon>', color:'var(--accent)', wx:s.x, wy:s.y, teamId:team.id, undoable:true, _shape:s });
       else if (s.type==='fight') events.push({ time:s.time||0, type:'fight', title:`Fight: ${s.teamA||'?'} vs ${s.teamB||'?'}`, icon:'<iconify-icon icon="lucide:crosshair"></iconify-icon>', color:'var(--accent)', wx:s.x, wy:s.y, teamId:team.id, undoable:true, _shape:s });
-      else if (s.type==='pin') events.push({ time:s.time||0, type:'pin', title:`Pin: ${s.label||'—'}`, icon:'<iconify-icon icon="lucide:map-pin"></iconify-icon>', color:'var(--accent)', wx:s.x, wy:s.y, teamId:team.id, undoable:true, _shape:s });
+      else if (s.type==='pin') events.push({ time:s.time||0, type:'pin', title:`Pin${s.label?': '+s.label:''}`, icon:'<iconify-icon icon="lucide:map-pin"></iconify-icon>', color:'var(--accent)', wx:s.x, wy:s.y, teamId:team.id, undoable:true, _shape:s });
       else if (s.type==='line' && s.tag==='rotation') events.push({ time:s.time||0, type:'line', title:`${team.name} — Rotation ${s.rotation_index||''}`, icon:'<iconify-icon icon="lucide:arrow-right"></iconify-icon>', color:'#4ade80', teamId:team.id, undoable:true, _shape:s });
       else if (s.type==='path' && s.tag==='rotation') events.push({ time:s.time||0, type:'path', title:`${team.name} — Rotation ${s.rotation_index||''}`, icon:'<iconify-icon icon="lucide:spline"></iconify-icon>', color:'#4ade80', teamId:team.id, undoable:true, _shape:s });
     });
@@ -3164,6 +3239,7 @@ function renderEventLog() {
     const entry = document.createElement('div');
     const isLit = ev.time <= state.time;
     entry.className = 'vel-entry' + (isLit?' lit':'');
+    entry.dataset.time = String(ev.time || 0); // lets updateEventLogLit() re-light rows without a full re-render
     entry.innerHTML = `
       <div class="vel-icon" style="color:${ev.color||'var(--muted)'};">${ev.icon||'●'}</div>
       <div class="vel-body">
@@ -3242,6 +3318,20 @@ function renderEventLog() {
 
     container.appendChild(entry);
   });
+}
+
+// Lightweight "played-back" highlight refresh, called on every playback tick
+// and seek. Rebuilding the whole log via renderEventLog() on each tick would
+// destroy an open note textarea and flicker, so this only toggles the `lit`
+// class on the existing rows using the time stamped on each entry.
+function updateEventLogLit() {
+  const container = document.getElementById('vod-event-log');
+  if (!container) return;
+  for (const entry of container.children) {
+    const t = entry.dataset.time;
+    if (t == null) continue; // e.g. the "No events yet" placeholder
+    entry.classList.toggle('lit', parseFloat(t) <= state.time);
+  }
 }
 
 // Ported from editor.html's undoLogEvent(). Covers every undoable log entry:
@@ -3364,7 +3454,18 @@ async function onMatchChange(val) {
       calSx = m.cal_sx ?? 1; calSy = m.cal_sy ?? 1;
       calActive = true;
     } else {
-      calTx = 0; calTy = 0; calSx = 1; calSy = 1; calActive = false;
+      // No calibration saved on this match yet — carry over the most recent one
+      // for the same map (all matches in a day share the same map framing), so
+      // the operator doesn't redo the 4-point calibration for every match.
+      const carried = _resolveCalibrationForMap(m?.map_key);
+      if (carried) {
+        calTx = carried.cal_tx ?? 0; calTy = carried.cal_ty ?? 0;
+        calSx = carried.cal_sx ?? 1; calSy = carried.cal_sy ?? 1;
+        calActive = true;
+        toast(`Carried over last ${String(m?.map_key||'map').toUpperCase()} calibration — adjust if needed`, 'info');
+      } else {
+        calTx = 0; calTy = 0; calSx = 1; calSy = 1; calActive = false;
+      }
     }
     // Set active team to SELF
     const matchTeams = teams.filter(t=>t.match_id===state.matchId);
@@ -3379,13 +3480,22 @@ async function onMatchChange(val) {
     // Restore vod_start_offset if already set
     if (m?.vod_start_offset != null) {
       vodStartOffset = m.vod_start_offset;
-      if (m.vod_url) {
-        // Auto-fill URL field
-        vodUrl = m.vod_url;
-        document.getElementById('vod-url-input').value = m.vod_url;
-        // Auto-load the video if not already playing
-        if (!_ytPlayerReady) {
-          _createYTPlayer(_extractYTIdSafe(m.vod_url));
+    }
+    // Auto-fill + auto-load the VOD URL for this match even before START MATCH
+    // has ever been pressed (vod_start_offset null). Falls back to the most
+    // recent sibling match that has a URL — matches in a day share one broadcast.
+    const restoreUrl = _resolveVodUrlForMatch(m);
+    if (restoreUrl) {
+      vodUrl = restoreUrl;
+      document.getElementById('vod-url-input').value = restoreUrl;
+      if (!_ytPlayerReady) {
+        _createYTPlayer(_extractYTIdSafe(restoreUrl));
+      }
+      // Remember the resolved URL on this match too (survives its own reload).
+      if (m && !m.vod_url) {
+        m.vod_url = restoreUrl;
+        if (sb && !String(state.matchId).startsWith('local_')) {
+          sb.from('matches').update({ vod_url: restoreUrl }).eq('id', state.matchId);
         }
       }
     }
@@ -3409,6 +3519,31 @@ function _extractYTIdSafe(url) {
   if (!url) return null;
   const m = url.match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|live\/|shorts\/|embed\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/);
   return m ? m[1] : null;
+}
+
+// Resolve which VOD URL to auto-load for a match: its own saved URL, else the
+// most recent sibling match in the same day (one broadcast VOD per day), else
+// the most recent match overall that has a URL.
+function _resolveVodUrlForMatch(m) {
+  if (m?.vod_url) return m.vod_url;
+  if (!m) return '';
+  const sameDay = matches.filter(x => x.vod_url && x.day_id === m.day_id);
+  if (sameDay.length) return sameDay[sameDay.length-1].vod_url;
+  const any = matches.filter(x => x.vod_url);
+  return any.length ? any[any.length-1].vod_url : '';
+}
+
+// Resolve a calibration to carry over for a match that has none of its own,
+// preferring a localStorage cache keyed by map, then the most recent match with
+// the same map_key that was calibrated. Never crosses maps.
+function _resolveCalibrationForMap(mapKey) {
+  if (!mapKey) return null;
+  try {
+    const raw = localStorage.getItem('mz_cal_' + mapKey);
+    if (raw) { const c = JSON.parse(raw); if (c && c.cal_tx != null) return c; }
+  } catch(e) {}
+  const sameMap = matches.filter(x => x.cal_active && x.map_key === mapKey);
+  return sameMap.length ? sameMap[sameMap.length-1] : null;
 }
 
 async function _postMatchLoadDialogs(m) {
@@ -3817,6 +3952,7 @@ function onKeyDown(e) {
     if(typeof calMode!=='undefined'&&calMode) exitCalibration();
     if(pathDrawing) cancelPath();
     if(pendingEventType) cancelPlacement();
+    if(pendingPin) closePinPopup();
     circleP1=null; drawing=false; preview=null; draw();
   }
   if(e.key==='z'&&!e.ctrlKey&&!e.metaKey&&!e.target.matches('input,textarea,select')) toggleOverlayCanvas();
@@ -3917,9 +4053,8 @@ function onPointerDown(e) {
   }
   if(state.mode==='pin'){
     if(!shapes){ toast('Select a match first','warn'); return; }
-    // Direct place — no popup needed in VOD
-    const shape={type:'pin',x:wx,y:wy,label:'',tag:'pin',time:state.time};
-    shapes.push(shape); _recordShapeAction(state.activeTeamId,{op:'add',shape}); queueForSave(shape); draw(); renderTimelineMarkers(); return;
+    // Open the label/note popup at the click point — placement happens in confirmPin()
+    pendingPin={wx,wy}; showPinPopup(screenX,screenY); return;
   }
   if(state.mode==='fight'){
     if(!shapes){ toast('Select a match first','warn'); return; }
@@ -4019,7 +4154,7 @@ function onPointerUp(e) {
         const shape={type:'path',points:[...pathPoints],tag:'rotation',time:pathPoints[0]?.t??state.time,rotation_index:rotIdx};
         shapes.push(shape); _recordShapeAction(state.activeTeamId,{op:'add',shape}); queueForSave(shape);
       }
-      cancelPath(); draw(); renderTimelineMarkers();
+      cancelPath(); draw(); renderTimelineMarkers(); renderEventLog();
     }
     return;
   }
@@ -4035,7 +4170,7 @@ function onPointerUp(e) {
     zonesCache[state.matchId].push(shape);
     _recordZoneAction(state.matchId,{op:'add',shape});
     queueForSave(shape);
-    preview=null; draw(); renderTimelineMarkers(); return;
+    preview=null; draw(); renderTimelineMarkers(); renderEventLog(); return;
   }
   if(state.mode==='rotation'&&drawing){
     drawing=false;
@@ -4047,7 +4182,7 @@ function onPointerUp(e) {
       const shape={type:'line',x1:dSX,y1:dSY,x2:wx,y2:wy,tag:'rotation',time:state.time,rotation_index:rotIdx};
       shapes.push(shape); _recordShapeAction(state.activeTeamId,{op:'add',shape}); queueForSave(shape);
     }
-    preview=null; draw(); renderTimelineMarkers(); return;
+    preview=null; draw(); renderTimelineMarkers(); renderEventLog(); return;
   }
   drawing=false;
 }
@@ -4084,7 +4219,7 @@ function _finishPath() {
     const shape={type:'path',points:[...pathPoints],tag:'rotation',time:pathPoints[0]?.t??state.time,rotation_index:rotIdx};
     shapes.push(shape); _recordShapeAction(state.activeTeamId,{op:'add',shape}); queueForSave(shape);
   }
-  cancelPath(); draw(); renderTimelineMarkers();
+  cancelPath(); draw(); renderTimelineMarkers(); renderEventLog();
 }
 
 function cancelPath() {
@@ -4538,6 +4673,7 @@ function updateTimelineScrubber() {
   document.getElementById('tl-thumb').style.left = pct+'%';
   document.getElementById('tl-time-cur').textContent = fmtTime(state.time);
   document.getElementById('tl-time-dur').textContent = fmtTime(dur);
+  updateEventLogLit(); // keep the log's played-back highlight in step with the scrubber
 }
 
 function renderTimelineMarkers() {
@@ -4897,6 +5033,8 @@ async function persistCalibration() {
   if (error) { toast('Calibration save failed: '+error.message, 'err'); return; }
   const m = matches.find(x=>x.id===state.matchId);
   if (m) Object.assign(m, upd);
+  // Cache per map so a new/uncalibrated match on the same map can carry it over.
+  try { if (m?.map_key) localStorage.setItem('mz_cal_' + m.map_key, JSON.stringify(upd)); } catch(e) {}
 }
 
 function renderCalOverlay() {
